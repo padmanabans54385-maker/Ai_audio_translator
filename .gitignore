@@ -1,0 +1,64 @@
+# Environment & secrets
+.env
+.env*
+.env.local
+.env.*.local
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+venv/
+.venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Local SQLite databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Storage media & temp files (keep folder structure via .gitkeep)
+storage/uploads/*
+!storage/uploads/.gitkeep
+storage/extracted_audio/*
+!storage/extracted_audio/.gitkeep
+storage/speaker_samples/*
+!storage/speaker_samples/.gitkeep
+storage/translated_audio/*
+!storage/translated_audio/.gitkeep
+storage/rendered_videos/*
+!storage/rendered_videos/.gitkeep
+storage/temporary/*
+!storage/temporary/.gitkeep
+
+# AI model cache
+models_cache/
+.cache/
+*.safetensors
+*.bin
+*.pt
+*.pth
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store

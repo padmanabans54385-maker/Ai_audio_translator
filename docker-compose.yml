@@ -1,0 +1,112 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: dubstudio_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-dubstudio}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dubstudio_dev_password}
+      POSTGRES_DB: ${POSTGRES_DB:-dubstudio}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dubstudio} -d ${POSTGRES_DB:-dubstudio}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  rabbitmq:
+    image: rabbitmq:3.13-management-alpine
+    container_name: dubstudio_rabbitmq
+    restart: unless-stopped
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_USER:-dubstudio}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD:-dubstudio_dev_password}
+    ports:
+      - "${RABBITMQ_PORT:-5672}:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  minio:
+    image: minio/minio:latest
+    container_name: dubstudio_minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-dubstudio_minio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-dubstudio_minio_password}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+
+  backend:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: dubstudio_backend
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-dubstudio}:${POSTGRES_PASSWORD:-dubstudio_dev_password}@postgres:5432/${POSTGRES_DB:-dubstudio}
+      CELERY_BROKER_URL: amqp://${RABBITMQ_USER:-dubstudio}:${RABBITMQ_PASSWORD:-dubstudio_dev_password}@rabbitmq:5672//
+      STORAGE_ROOT: /app/storage
+    ports:
+      - "${API_PORT:-8000}:8000"
+    volumes:
+      - ./storage:/app/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  celery-cpu-worker:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    container_name: dubstudio_celery_cpu
+    restart: unless-stopped
+    command: celery -A workers.celery_app worker -Q cpu,default --loglevel=info --concurrency=2
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-dubstudio}:${POSTGRES_PASSWORD:-dubstudio_dev_password}@postgres:5432/${POSTGRES_DB:-dubstudio}
+      CELERY_BROKER_URL: amqp://${RABBITMQ_USER:-dubstudio}:${RABBITMQ_PASSWORD:-dubstudio_dev_password}@rabbitmq:5672//
+      STORAGE_ROOT: /app/storage
+      AI_DEVICE: cpu
+    volumes:
+      - ./storage:/app/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: dubstudio_frontend
+    restart: unless-stopped
+    ports:
+      - "5173:5173"
+    environment:
+      VITE_API_BASE_URL: http://localhost:8000
+    depends_on:
+      - backend
+
+volumes:
+  postgres_data:
+  rabbitmq_data:
+  minio_data:
