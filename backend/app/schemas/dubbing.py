@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class DubbingStartRequest(BaseModel):
@@ -65,3 +65,48 @@ class ExtractedAudioInfoResponse(BaseModel):
     peak_dbfs: Optional[float] = None
     rms_dbfs: Optional[float] = None
     is_silent: Optional[bool] = None
+
+
+class SpeechSegmentResponse(BaseModel):
+    """Timestamped original transcript segment returned to the frontend editor."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    job_id: int
+    speaker_id: int
+    speaker_label: str
+    segment_index: int
+    start_time: float
+    end_time: float
+    original_text: str
+    confidence: Optional[float] = None
+    is_edited: bool
+
+
+class SpeechSegmentUpdateRequest(BaseModel):
+    """Editable transcript fields for a single speech segment."""
+
+    original_text: Optional[str] = Field(None, min_length=1, max_length=5000)
+    start_time: Optional[float] = Field(None, ge=0.0)
+    end_time: Optional[float] = Field(None, gt=0.0)
+
+    @model_validator(mode="after")
+    def validate_time_bounds(self) -> "SpeechSegmentUpdateRequest":
+        if (
+            self.start_time is not None
+            and self.end_time is not None
+            and self.end_time <= self.start_time
+        ):
+            raise ValueError("end_time must be greater than start_time.")
+        return self
+
+
+class TranscriptResponse(BaseModel):
+    """Full editable transcript for a dubbing job."""
+
+    job_id: int
+    source_language: Optional[str] = None
+    status: str
+    segments: List[SpeechSegmentResponse]
+    total_segments: int

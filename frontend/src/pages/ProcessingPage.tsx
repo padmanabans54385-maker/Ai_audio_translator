@@ -5,20 +5,25 @@ import {
   AlertCircle,
   ArrowLeft,
   AudioLines,
+  FileText,
   Loader2,
+  Mic,
   RotateCcw,
   Volume2,
   XCircle,
 } from "lucide-react";
+import { TranscriptEditor } from "../components/TranscriptEditor";
 import {
   cancelDubbingJob,
   extractApiError,
   fetchDubbingStatus,
   fetchExtractedAudioBlobUrl,
   fetchExtractedAudioInfo,
+  fetchTranscript,
   retryDubbingJob,
+  startTranscription,
 } from "../services/api";
-import type { DubbingJob, ExtractedAudioInfo } from "../types/api";
+import type { DubbingJob, ExtractedAudioInfo, SpeechSegment, TranscriptData } from "../types/api";
 import { formatDuration, formatShortDate } from "../utils/format";
 
 export function ProcessingPage() {
@@ -27,6 +32,8 @@ export function ProcessingPage() {
 
   const [job, setJob] = useState<DubbingJob | null>(null);
   const [audioInfo, setAudioInfo] = useState<ExtractedAudioInfo | null>(null);
+  const [transcript, setTranscript] = useState<TranscriptData | null>(null);
+  const [transcribing, setTranscribing] = useState(false);
   const [origAudioUrl, setOrigAudioUrl] = useState<string | null>(null);
   const [asrAudioUrl, setAsrAudioUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -44,8 +51,12 @@ export function ProcessingPage() {
       setJob(currentJob);
       setError(null);
 
-      const info = await fetchExtractedAudioInfo(numericJobId);
+      const [info, transcriptRes] = await Promise.all([
+        fetchExtractedAudioInfo(numericJobId),
+        fetchTranscript(numericJobId),
+      ]);
       setAudioInfo(info);
+      setTranscript(transcriptRes);
     } catch (err) {
       setError(extractApiError(err, "Failed to load job status."));
     } finally {
@@ -103,6 +114,30 @@ export function ProcessingPage() {
     } catch (err) {
       setError(extractApiError(err, "Could not retry dubbing job."));
     }
+  };
+
+  const handleRunTranscription = async () => {
+    setError(null);
+    setTranscribing(true);
+    try {
+      await startTranscription(numericJobId);
+      await loadStatus();
+    } catch (err) {
+      setError(extractApiError(err, "Could not start speech recognition."));
+    } finally {
+      setTranscribing(false);
+    }
+  };
+
+  const handleSegmentUpdated = (updated: SpeechSegment) => {
+    setTranscript((prev) =>
+      prev
+        ? {
+            ...prev,
+            segments: prev.segments.map((s) => (s.id === updated.id ? updated : s)),
+          }
+        : prev
+    );
   };
 
   if (loading) {
@@ -296,6 +331,41 @@ export function ProcessingPage() {
                 Extracted audio files are not available yet.
               </p>
             )}
+          </section>
+
+          <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <h2 className="text-base font-semibold flex items-center gap-2">
+                <FileText className="w-4 h-4 text-indigo-500" />
+                <span>Phase 4: Speech Recognition & Original Transcript</span>
+              </h2>
+
+              {audioInfo?.available && job.status !== "cancelled" && (
+                <button
+                  type="button"
+                  onClick={handleRunTranscription}
+                  disabled={transcribing || job.status === "processing"}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition"
+                >
+                  {transcribing ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Mic className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {transcript && transcript.segments.length > 0
+                      ? "Re-run Transcription"
+                      : "Run Speech Recognition"}
+                  </span>
+                </button>
+              )}
+            </div>
+
+            <TranscriptEditor
+              segments={transcript?.segments || []}
+              sourceLanguage={transcript?.source_language ?? job.source_language}
+              onSegmentUpdated={handleSegmentUpdated}
+            />
           </section>
         </>
       )}

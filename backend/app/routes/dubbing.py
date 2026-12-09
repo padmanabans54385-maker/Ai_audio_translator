@@ -13,7 +13,7 @@ import soundfile as sf
 from ai_engine.extraction.audio_extractor import analyze_wav_levels
 from backend.app.config import get_settings
 from backend.app.database import get_db
-from backend.app.models.dubbing import DubbingJob
+from backend.app.models.dubbing import DubbingJob, SpeechSegment
 from backend.app.models.user import User
 from backend.app.models.video import Video
 from backend.app.schemas.dubbing import (
@@ -22,10 +22,14 @@ from backend.app.schemas.dubbing import (
     DubbingJobResponse,
     DubbingStartRequest,
     ExtractedAudioInfoResponse,
+    SpeechSegmentResponse,
+    SpeechSegmentUpdateRequest,
+    TranscriptResponse,
 )
 from backend.app.security.auth import get_current_user
 from backend.app.services.job_dispatcher import (
     dispatch_audio_extraction,
+    dispatch_transcription,
     revoke_celery_task,
 )
 from backend.app.services.language_registry import validate_language_pair
@@ -88,7 +92,9 @@ def get_dashboard_summary(
 
     completed_count = sum(1 for j in jobs if j.status == "completed")
     processing_count = sum(
-        1 for j in jobs if j.status in {"queued", "processing", "pending", "audio_ready"}
+        1
+        for j in jobs
+        if j.status in {"queued", "processing", "pending", "audio_ready", "transcribed"}
     )
     available_bytes = max(
         0, current_user.storage_quota_bytes - current_user.storage_used_bytes
@@ -290,3 +296,122 @@ def stream_extracted_audio(
             detail="Extracted audio file is not available yet.",
         )
     return FileResponse(path=target, media_type="audio/wav", filename=target.name)
+
+
+@router.post("/api/dubbing/{job_id}/transcribe", response_model=DubbingJobResponse)
+def transcribe_dubbing_job(
+    job_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> DubbingJobResponse:
+    """Trigger Faster-Whisper speech recognition for an audio-ready dubbing job."""
+    job = _get_owned_job(job_id, current_user.id, db)
+    if job.status == "cancelled":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cancelled jobs cannot be transcribed. Retry the job first.",
+        )
+
+    _orig_path, asr_path = _extracted_audio_paths(job_id)
+    if not asr_path.exists():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Extracted ASR audio is not available yet. Run audio extraction first.",
+        )
+
+    job.status = "queued"
+    job.current_step = "queued_for_transcription"
+    job.error_message = None
+    db.add(job)
+    db.commit()
+    db.refresh(job)
+
+    dispatch_transcription(job, db)
+    job = _get_owned_job(job.id, current_user.id, db)
+    return _serialize_job(job)
+
+
+def _serialize_segment(segment: SpeechSegment) -> SpeechSegmentResponse:
+    return SpeechSegmentResponse(
+        id=segment.id,
+        job_id=segment.job_id,
+        speaker_id=segment.speaker_id,
+        speaker_label=segment.speaker.speaker_label if segment.speaker else "Speaker 1",
+        segment_index=segment.segment_index,
+        start_time=segment.start_time,
+        end_time=segment.end_time,
+        original_text=segment.original_text,
+        confidence=segment.confidence,
+        is_edited=segment.is_edited,
+    )
+
+
+@router.get("/api/dubbing/{job_id}/transcript", response_model=TranscriptResponse)
+def get_dubbing_transcript(
+    job_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> TranscriptResponse:
+    """Return ordered timestamped original transcript segments for an owned dubbing job."""
+    job = _get_owned_job(job_id, current_user.id, db)
+    segments = list(
+        db.scalars(
+            select(SpeechSegment)
+            .options(joinedload(SpeechSegment.speaker))
+            .where(SpeechSegment.job_id == job_id)
+            .order_by(SpeechSegment.segment_index.asc(), SpeechSegment.start_time.asc())
+        ).all()
+    )
+    return TranscriptResponse(
+        job_id=job.id,
+        source_language=job.source_language,
+        status=job.status,
+        segments=[_serialize_segment(seg) for seg in segments],
+        total_segments=len(segments),
+    )
+
+
+@router.patch("/api/segments/{segment_id}", response_model=SpeechSegmentResponse)
+def update_speech_segment(
+    segment_id: int,
+    payload: SpeechSegmentUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> SpeechSegmentResponse:
+    """Edit original transcript text or timestamps for an owned speech segment."""
+    segment = db.scalar(
+        select(SpeechSegment)
+        .options(joinedload(SpeechSegment.job), joinedload(SpeechSegment.speaker))
+        .where(SpeechSegment.id == segment_id)
+    )
+    if segment is None or segment.job.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Speech segment not found.",
+        )
+
+    new_start = payload.start_time if payload.start_time is not None else segment.start_time
+    new_end = payload.end_time if payload.end_time is not None else segment.end_time
+    if new_end <= new_start:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="end_time must be greater than start_time.",
+        )
+
+    if payload.original_text is not None:
+        cleaned_text = payload.original_text.strip()
+        if not cleaned_text:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Transcript text cannot be empty.",
+            )
+        segment.original_text = cleaned_text
+
+    segment.start_time = round(new_start, 3)
+    segment.end_time = round(new_end, 3)
+    segment.is_edited = True
+    db.add(segment)
+    db.commit()
+    db.refresh(segment)
+
+    return _serialize_segment(segment)

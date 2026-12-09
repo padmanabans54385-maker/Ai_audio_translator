@@ -6,7 +6,9 @@ import type {
   ExtractedAudioInfo,
   LanguageEntry,
   LanguagePairValidation,
+  SpeechSegment,
   SupportedPairsResponse,
+  TranscriptData,
   UserProfile,
   VideoMetadata,
 } from "../types/api";
@@ -212,4 +214,25 @@ export async function fetchExtractedAudioBlobUrl(
     }
   );
   return URL.createObjectURL(response.data);
+}
+
+export async function startTranscription(jobId: number): Promise<DubbingJob> {
+  const response = await apiClient.post<DubbingJob>(`/api/dubbing/${jobId}/transcribe`);
+  return response.data;
+}
+
+export async function fetchTranscript(jobId: number): Promise<TranscriptData> {
+  const response = await apiClient.get<TranscriptData>(`/api/dubbing/${jobId}/transcript`);
+  return response.data;
+}
+
+export async function updateSpeechSegment(
+  segmentId: number,
+  payload: { original_text?: string; start_time?: number; end_time?: number }
+): Promise<SpeechSegment> {
+  const response = await apiClient.patch<SpeechSegment>(
+    `/api/segments/${segmentId}`,
+    payload
+  );
+  return response.data;
 }

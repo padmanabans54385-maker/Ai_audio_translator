@@ -100,6 +100,38 @@ describe("DubStudio AI Phase 2 Frontend", () => {
       rms_dbfs: -14.5,
       is_silent: false,
     });
+    vi.spyOn(api, "fetchTranscript").mockResolvedValue({
+      job_id: 42,
+      source_language: "en",
+      status: "transcribed",
+      total_segments: 1,
+      segments: [
+        {
+          id: 99,
+          job_id: 42,
+          speaker_id: 1,
+          speaker_label: "Speaker 1",
+          segment_index: 0,
+          start_time: 0.2,
+          end_time: 2.5,
+          original_text: "Hello DubStudio AI",
+          confidence: 0.94,
+          is_edited: false,
+        },
+      ],
+    });
+    const updateSpy = vi.spyOn(api, "updateSpeechSegment").mockResolvedValue({
+      id: 99,
+      job_id: 42,
+      speaker_id: 1,
+      speaker_label: "Speaker 1",
+      segment_index: 0,
+      start_time: 0.2,
+      end_time: 2.5,
+      original_text: "Hello DubStudio AI edited",
+      confidence: 0.94,
+      is_edited: true,
+    });
 
     render(
       <ThemeProvider>
@@ -116,5 +148,12 @@ describe("DubStudio AI Phase 2 Frontend", () => {
     expect(await screen.findByText(/Job #42: interview\.mp4/)).toBeInTheDocument();
     expect(screen.getByText("16000 Hz / 1ch")).toBeInTheDocument();
     expect(screen.getByText("44100 Hz / 2ch")).toBeInTheDocument();
+
+    const textarea = screen.getByLabelText("Transcript segment 1");
+    fireEvent.change(textarea, { target: { value: "Hello DubStudio AI edited" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("Edited")).toBeInTheDocument();
+    expect(updateSpy).toHaveBeenCalledWith(99, { original_text: "Hello DubStudio AI edited" });
   });
 });

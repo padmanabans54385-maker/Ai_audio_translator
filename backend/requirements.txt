@@ -27,6 +27,9 @@ pydub==0.25.1
 soundfile==0.13.0
 librosa==0.10.2.post1
 
+# AI Speech Recognition (Phase 4)
+faster-whisper==1.1.1
+
 # Testing & HTTP Client
 pytest==8.3.4
 httpx==0.28.1

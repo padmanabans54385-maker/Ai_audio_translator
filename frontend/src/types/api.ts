@@ -86,3 +86,24 @@ export interface ExtractedAudioInfo {
   rms_dbfs: number | null;
   is_silent: boolean | null;
 }
+
+export interface SpeechSegment {
+  id: number;
+  job_id: number;
+  speaker_id: number;
+  speaker_label: string;
+  segment_index: number;
+  start_time: number;
+  end_time: number;
+  original_text: string;
+  confidence: number | null;
+  is_edited: boolean;
+}
+
+export interface TranscriptData {
+  job_id: number;
+  source_language: string | null;
+  status: string;
+  segments: SpeechSegment[];
+  total_segments: number;
+}

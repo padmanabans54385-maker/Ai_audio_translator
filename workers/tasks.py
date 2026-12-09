@@ -3,7 +3,9 @@
 from datetime import datetime, timezone
 import logging
 from pathlib import Path
+from typing import Optional
 
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from ai_engine.extraction.audio_extractor import (
@@ -11,9 +13,13 @@ from ai_engine.extraction.audio_extractor import (
     cleanup_temp_dir,
     extract_audio_tracks,
 )
+from ai_engine.transcription.whisper_transcriber import (
+    FasterWhisperTranscriber,
+    TranscriptionError,
+)
 from backend.app.config import get_settings
 from backend.app.database import build_engine
-from backend.app.models.dubbing import DubbingJob
+from backend.app.models.dubbing import DubbingJob, Speaker, SpeechSegment
 from backend.app.models.video import Video
 from workers.celery_app import celery_app
 
@@ -65,7 +71,6 @@ def run_extract_audio_for_job(job_id: int, db: Session) -> dict[str, object]:
         job.error_message = str(exc)[:500]
         db.add(job)
         db.commit()
-        cleanup_temp_dir(temp_dir)
         return {"status": "failed", "job_id": job_id, "error": job.error_message}
     except Exception as exc:
         logger.exception("Unexpected error during audio extraction for job id=%s", job_id)
@@ -74,7 +79,6 @@ def run_extract_audio_for_job(job_id: int, db: Session) -> dict[str, object]:
         job.error_message = f"Unexpected audio extraction error: {type(exc).__name__}"
         db.add(job)
         db.commit()
-        cleanup_temp_dir(temp_dir)
         return {"status": "failed", "job_id": job_id, "error": job.error_message}
     finally:
         cleanup_temp_dir(temp_dir)
@@ -99,6 +103,126 @@ def run_extract_audio_for_job(job_id: int, db: Session) -> dict[str, object]:
     }
 
 
+def run_transcribe_audio_for_job(
+    job_id: int,
+    db: Session,
+    transcriber: Optional[FasterWhisperTranscriber] = None,
+) -> dict[str, object]:
+    """Run Faster-Whisper speech recognition and persist timestamped segments."""
+    settings = get_settings()
+    job = db.get(DubbingJob, job_id)
+    if job is None:
+        return {"status": "not_found", "job_id": job_id}
+
+    if job.status == "cancelled":
+        return {"status": "cancelled", "job_id": job_id}
+
+    asr_audio_path = settings.storage_path / "extracted_audio" / f"job_{job.id}" / "asr_16k_mono.wav"
+    if not asr_audio_path.exists():
+        job.status = "failed"
+        job.current_step = "transcription_failed"
+        job.error_message = "Extracted 16 kHz ASR audio file was not found. Run audio extraction first."
+        db.add(job)
+        db.commit()
+        return {"status": "failed", "job_id": job_id, "error": job.error_message}
+
+    job.status = "processing"
+    job.current_step = "transcribing_audio"
+    job.progress = 35
+    job.error_message = None
+    db.add(job)
+    db.commit()
+
+    active_transcriber = transcriber or FasterWhisperTranscriber(
+        model_size=settings.whisper_model_size,
+        device=settings.ai_device,
+        compute_type=settings.whisper_compute_type,
+    )
+
+    try:
+        output = active_transcriber.transcribe(
+            audio_path=asr_audio_path,
+            language=job.source_language,
+        )
+    except TranscriptionError as exc:
+        logger.error("Transcription failed for job id=%s: %s", job_id, exc)
+        job.status = "failed"
+        job.current_step = "transcription_failed"
+        job.error_message = str(exc)[:500]
+        db.add(job)
+        db.commit()
+        return {"status": "failed", "job_id": job_id, "error": job.error_message}
+    except Exception as exc:
+        logger.exception("Unexpected error during transcription for job id=%s", job_id)
+        job.status = "failed"
+        job.current_step = "transcription_failed"
+        job.error_message = f"Unexpected transcription error: {type(exc).__name__}"
+        db.add(job)
+        db.commit()
+        return {"status": "failed", "job_id": job_id, "error": job.error_message}
+    finally:
+        active_transcriber.unload()
+
+    db.refresh(job)
+    if job.status == "cancelled":
+        return {"status": "cancelled", "job_id": job_id}
+
+    if not output.segments:
+        job.status = "failed"
+        job.current_step = "transcription_failed"
+        job.error_message = "No speech segments were detected in the extracted audio."
+        db.add(job)
+        db.commit()
+        return {"status": "failed", "job_id": job_id, "error": job.error_message}
+
+    # Replace previous segments if re-running transcription
+    db.execute(delete(SpeechSegment).where(SpeechSegment.job_id == job.id))
+
+    default_speaker = db.scalar(
+        select(Speaker).where(Speaker.job_id == job.id).order_by(Speaker.id.asc())
+    )
+    if default_speaker is None:
+        default_speaker = Speaker(
+            job_id=job.id,
+            speaker_label="Speaker 1",
+            consent_status="pending",
+        )
+        db.add(default_speaker)
+        db.flush()
+
+    for seg in output.segments:
+        db.add(
+            SpeechSegment(
+                speaker_id=default_speaker.id,
+                job_id=job.id,
+                segment_index=seg.segment_index,
+                start_time=seg.start_time,
+                end_time=seg.end_time,
+                original_text=seg.text,
+                confidence=seg.confidence,
+                is_edited=False,
+            )
+        )
+
+    if not job.source_language or job.source_language.strip().lower() == "auto":
+        job.source_language = output.detected_language
+
+    job.status = "transcribed"
+    job.current_step = "transcription_complete"
+    job.progress = 45
+    job.error_message = None
+    db.add(job)
+    db.commit()
+
+    return {
+        "status": "transcribed",
+        "job_id": job_id,
+        "detected_language": output.detected_language,
+        "language_probability": output.language_probability,
+        "segment_count": len(output.segments),
+    }
+
+
 @celery_app.task(name="workers.tasks.ping")
 def ping() -> dict[str, str]:
     """Verify worker execution path without running AI inference."""
@@ -107,15 +231,25 @@ def ping() -> dict[str, str]:
     return {"status": "pong", "timestamp": timestamp}
 
 
-@celery_app.task(name="workers.tasks.extract_audio_task")
-def extract_audio_task(job_id: int) -> dict[str, object]:
-    """Celery task entrypoint for Phase 3 FFmpeg audio extraction."""
+def _run_with_session(fn, job_id: int) -> dict[str, object]:
     settings = get_settings()
     engine = build_engine(settings.database_url)
-    SessionTesting = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-    db = SessionTesting()
+    SessionLocalTask = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    db = SessionLocalTask()
     try:
-        return run_extract_audio_for_job(job_id, db)
+        return fn(job_id, db)
     finally:
         db.close()
         engine.dispose()
+
+
+@celery_app.task(name="workers.tasks.extract_audio_task")
+def extract_audio_task(job_id: int) -> dict[str, object]:
+    """Celery task entrypoint for Phase 3 FFmpeg audio extraction."""
+    return _run_with_session(run_extract_audio_for_job, job_id)
+
+
+@celery_app.task(name="workers.tasks.transcribe_audio_task")
+def transcribe_audio_task(job_id: int) -> dict[str, object]:
+    """Celery task entrypoint for Phase 4 Faster-Whisper transcription."""
+    return _run_with_session(run_transcribe_audio_for_job, job_id)
