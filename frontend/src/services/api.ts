@@ -3,6 +3,7 @@ import type {
   AuthTokenResponse,
   DashboardSummary,
   DubbingJob,
+  ExtractedAudioInfo,
   LanguageEntry,
   LanguagePairValidation,
   SupportedPairsResponse,
@@ -183,4 +184,32 @@ export async function cancelDubbingJob(jobId: number): Promise<DubbingJob> {
 export async function retryDubbingJob(jobId: number): Promise<DubbingJob> {
   const response = await apiClient.post<DubbingJob>(`/api/dubbing/${jobId}/retry`);
   return response.data;
+}
+
+export async function fetchDubbingStatus(jobId: number): Promise<DubbingJob> {
+  const response = await apiClient.get<DubbingJob>(`/api/dubbing/${jobId}/status`);
+  return response.data;
+}
+
+export async function fetchExtractedAudioInfo(
+  jobId: number
+): Promise<ExtractedAudioInfo> {
+  const response = await apiClient.get<ExtractedAudioInfo>(
+    `/api/dubbing/${jobId}/extracted-audio`
+  );
+  return response.data;
+}
+
+export async function fetchExtractedAudioBlobUrl(
+  jobId: number,
+  variant: "original" | "asr" = "original"
+): Promise<string> {
+  const response = await apiClient.get<Blob>(
+    `/api/dubbing/${jobId}/extracted-audio/stream`,
+    {
+      params: { variant },
+      responseType: "blob",
+    }
+  );
+  return URL.createObjectURL(response.data);
 }

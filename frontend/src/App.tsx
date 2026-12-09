@@ -9,6 +9,7 @@ import { LandingPage } from "./pages/LandingPage";
 import { LanguageSelectionPage } from "./pages/LanguageSelectionPage";
 import { LoginPage } from "./pages/LoginPage";
 import { NewDubbingPage } from "./pages/NewDubbingPage";
+import { ProcessingPage } from "./pages/ProcessingPage";
 import { ProfilePage } from "./pages/ProfilePage";
 import { RegisterPage } from "./pages/RegisterPage";
 import { SettingsPage } from "./pages/SettingsPage";
@@ -25,6 +26,7 @@ export function AppRoutes() {
         <Route element={<AppLayout />}>
           <Route path="/dashboard" element={<DashboardPage />} />
           <Route path="/dubbing/new" element={<NewDubbingPage />} />
+          <Route path="/dubbing/:jobId" element={<ProcessingPage />} />
           <Route path="/upload" element={<VideoUploadPage />} />
           <Route path="/languages" element={<LanguageSelectionPage />} />
           <Route path="/history" element={<HistoryPage />} />

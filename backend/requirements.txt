@@ -22,6 +22,11 @@ psycopg2-binary==2.9.10
 celery==5.4.0
 kombu==5.4.2
 
+# Video & Audio Processing
+pydub==0.25.1
+soundfile==0.13.0
+librosa==0.10.2.post1
+
 # Testing & HTTP Client
 pytest==8.3.4
 httpx==0.28.1

@@ -73,3 +73,16 @@ export interface DashboardSummary {
   available_storage_bytes: number;
   recent_jobs: DubbingJob[];
 }
+
+export interface ExtractedAudioInfo {
+  job_id: number;
+  available: boolean;
+  duration: number | null;
+  original_sample_rate: number | null;
+  original_channels: number | null;
+  asr_sample_rate: number | null;
+  asr_channels: number | null;
+  peak_dbfs: number | null;
+  rms_dbfs: number | null;
+  is_silent: boolean | null;
+}

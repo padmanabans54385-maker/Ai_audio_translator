@@ -1,14 +1,13 @@
 """Video validation, safe storage, ffprobe inspection, and cleanup utilities."""
 
-import json
 import logging
 from pathlib import Path
-import subprocess
 from typing import Optional
 import uuid
 
 from fastapi import HTTPException, UploadFile, status
 
+from ai_engine.extraction.validator import MediaValidationError, inspect_media
 from backend.app.config import get_settings
 from backend.app.models.user import User
 
@@ -39,76 +38,20 @@ def validate_video_extension(filename: Optional[str]) -> str:
 
 
 def probe_video_duration(file_path: Path) -> float:
-    """Inspect video container via ffprobe to verify video stream and extract duration."""
+    """Inspect video container via shared media validator to verify video stream and duration."""
     try:
-        result = subprocess.run(
-            [
-                "ffprobe",
-                "-v",
-                "quiet",
-                "-print_format",
-                "json",
-                "-show_format",
-                "-show_streams",
-                str(file_path),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
-    except FileNotFoundError as exc:
+        info = inspect_media(file_path)
+    except RuntimeError as exc:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Media inspector (ffprobe) is not available on this server.",
+            detail=str(exc),
         ) from exc
-    except subprocess.TimeoutExpired as exc:
+    except MediaValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Timed out inspecting uploaded video file.",
+            detail=str(exc),
         ) from exc
-
-    if result.returncode != 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Uploaded file is not a valid or readable video container.",
-        )
-
-    try:
-        metadata = json.loads(result.stdout or "{}")
-    except json.JSONDecodeError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Failed to parse video metadata.",
-        ) from exc
-
-    streams = metadata.get("streams", [])
-    has_video_stream = any(stream.get("codec_type") == "video" for stream in streams)
-    if not has_video_stream:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Uploaded file does not contain a valid video stream.",
-        )
-
-    duration_raw = metadata.get("format", {}).get("duration")
-    if duration_raw is None:
-        for stream in streams:
-            if stream.get("codec_type") == "video" and stream.get("duration") is not None:
-                duration_raw = stream.get("duration")
-                break
-
-    try:
-        duration = float(duration_raw) if duration_raw is not None else 0.0
-    except (TypeError, ValueError):
-        duration = 0.0
-
-    if duration <= 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Could not determine a valid positive video duration.",
-        )
-
-    return round(duration, 3)
+    return info.duration
 
 
 async def save_uploaded_video(upload_file: UploadFile, user: User) -> tuple[Path, int, float, str]:

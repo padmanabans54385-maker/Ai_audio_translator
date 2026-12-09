@@ -50,3 +50,18 @@ class DashboardSummaryResponse(BaseModel):
     storage_quota_bytes: int
     available_storage_bytes: int
     recent_jobs: List[DubbingJobResponse]
+
+
+class ExtractedAudioInfoResponse(BaseModel):
+    """Metadata for Phase 3 extracted original and 16 kHz mono ASR audio tracks."""
+
+    job_id: int
+    available: bool
+    duration: Optional[float] = None
+    original_sample_rate: Optional[int] = None
+    original_channels: Optional[int] = None
+    asr_sample_rate: Optional[int] = None
+    asr_channels: Optional[int] = None
+    peak_dbfs: Optional[float] = None
+    rms_dbfs: Optional[float] = None
+    is_silent: Optional[bool] = None

@@ -107,12 +107,12 @@ export function NewDubbingPage() {
 
     setSubmitting(true);
     try {
-      await startDubbingJob({
+      const created = await startDubbingJob({
         video_id: Number(selectedVideoId),
         source_language: sourceLanguage,
         target_language: targetLanguage,
       });
-      navigate("/history");
+      navigate(`/dubbing/${created.id}`);
     } catch (err) {
       setError(extractApiError(err, "Could not create dubbing job."));
     } finally {

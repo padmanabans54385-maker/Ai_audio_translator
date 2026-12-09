@@ -1,12 +1,17 @@
-"""Dubbing job management and dashboard summary routes."""
+"""Dubbing job management, audio extraction status, and dashboard summary routes."""
 
 import logging
+from pathlib import Path
 from typing import List
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
+import soundfile as sf
 
+from ai_engine.extraction.audio_extractor import analyze_wav_levels
+from backend.app.config import get_settings
 from backend.app.database import get_db
 from backend.app.models.dubbing import DubbingJob
 from backend.app.models.user import User
@@ -16,8 +21,13 @@ from backend.app.schemas.dubbing import (
     DubbingJobListResponse,
     DubbingJobResponse,
     DubbingStartRequest,
+    ExtractedAudioInfoResponse,
 )
 from backend.app.security.auth import get_current_user
+from backend.app.services.job_dispatcher import (
+    dispatch_audio_extraction,
+    revoke_celery_task,
+)
 from backend.app.services.language_registry import validate_language_pair
 
 logger = logging.getLogger("dubstudio.dubbing")
@@ -78,7 +88,7 @@ def get_dashboard_summary(
 
     completed_count = sum(1 for j in jobs if j.status == "completed")
     processing_count = sum(
-        1 for j in jobs if j.status in {"queued", "processing", "pending"}
+        1 for j in jobs if j.status in {"queued", "processing", "pending", "audio_ready"}
     )
     available_bytes = max(
         0, current_user.storage_quota_bytes - current_user.storage_used_bytes
@@ -125,7 +135,7 @@ def start_dubbing_job(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> DubbingJobResponse:
-    """Validate video ownership and language pair, then create a dubbing job."""
+    """Validate video ownership and language pair, create a job, and dispatch audio extraction."""
     video = db.get(Video, payload.video_id)
     if video is None or video.user_id != current_user.id:
         raise HTTPException(
@@ -149,19 +159,22 @@ def start_dubbing_job(
         target_language=payload.target_language.strip().lower(),
         status="queued",
         progress=0,
-        current_step="awaiting_pipeline",
+        current_step="queued_for_extraction",
     )
     db.add(job)
     db.commit()
     db.refresh(job)
-    job.video = video
+
+    dispatch_audio_extraction(job, db)
+    job = _get_owned_job(job.id, current_user.id, db)
 
     logger.info(
-        "Created dubbing job id=%s video_id=%s %s->%s",
+        "Created dubbing job id=%s video_id=%s %s->%s status=%s",
         job.id,
         video.id,
         job.source_language,
         job.target_language,
+        job.status,
     )
     return _serialize_job(job)
 
@@ -190,6 +203,7 @@ def cancel_dubbing_job(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Cannot cancel a job that is already '{job.status}'.",
         )
+    revoke_celery_task(job.celery_task_id)
     job.status = "cancelled"
     job.current_step = "cancelled"
     db.add(job)
@@ -204,18 +218,75 @@ def retry_dubbing_job(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> DubbingJobResponse:
-    """Re-queue a failed or cancelled dubbing job."""
+    """Re-queue a failed, cancelled, or offline-queued dubbing job for extraction."""
     job = _get_owned_job(job_id, current_user.id, db)
-    if job.status not in {"failed", "cancelled"}:
+    if job.status not in {"failed", "cancelled", "queued"}:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Only failed or cancelled jobs can be retried.",
+            detail="Only failed, cancelled, or offline-queued jobs can be retried.",
         )
     job.status = "queued"
     job.progress = 0
-    job.current_step = "awaiting_pipeline"
+    job.current_step = "queued_for_extraction"
     job.error_message = None
     db.add(job)
     db.commit()
     db.refresh(job)
+
+    dispatch_audio_extraction(job, db)
+    job = _get_owned_job(job.id, current_user.id, db)
     return _serialize_job(job)
+
+
+def _extracted_audio_paths(job_id: int) -> tuple[Path, Path]:
+    settings = get_settings()
+    job_dir = settings.storage_path / "extracted_audio" / f"job_{job_id}"
+    return job_dir / "original_audio.wav", job_dir / "asr_16k_mono.wav"
+
+
+@router.get("/api/dubbing/{job_id}/extracted-audio", response_model=ExtractedAudioInfoResponse)
+def get_extracted_audio_info(
+    job_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ExtractedAudioInfoResponse:
+    """Return Phase 3 extracted audio metadata for an owned dubbing job."""
+    _get_owned_job(job_id, current_user.id, db)
+    orig_path, asr_path = _extracted_audio_paths(job_id)
+
+    if not (orig_path.exists() and asr_path.exists()):
+        return ExtractedAudioInfoResponse(job_id=job_id, available=False)
+
+    duration, orig_sr, orig_ch, peak_dbfs, rms_dbfs, is_silent = analyze_wav_levels(orig_path)
+    asr_info = sf.info(str(asr_path))
+    return ExtractedAudioInfoResponse(
+        job_id=job_id,
+        available=True,
+        duration=duration,
+        original_sample_rate=orig_sr,
+        original_channels=orig_ch,
+        asr_sample_rate=asr_info.samplerate,
+        asr_channels=asr_info.channels,
+        peak_dbfs=peak_dbfs,
+        rms_dbfs=rms_dbfs,
+        is_silent=is_silent,
+    )
+
+
+@router.get("/api/dubbing/{job_id}/extracted-audio/stream")
+def stream_extracted_audio(
+    job_id: int,
+    variant: str = Query(default="original", pattern="^(original|asr)$"),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> FileResponse:
+    """Stream extracted original or 16 kHz mono ASR audio WAV for an owned job."""
+    _get_owned_job(job_id, current_user.id, db)
+    orig_path, asr_path = _extracted_audio_paths(job_id)
+    target = orig_path if variant == "original" else asr_path
+    if not target.exists():
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Extracted audio file is not available yet.",
+        )
+    return FileResponse(path=target, media_type="audio/wav", filename=target.name)

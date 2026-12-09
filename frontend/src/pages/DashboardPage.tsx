@@ -161,7 +161,12 @@ export function DashboardPage() {
                     {summary.recent_jobs.map((job) => (
                       <tr key={job.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
                         <td className="px-6 py-4 font-medium">
-                          {job.video_filename || `Video #${job.video_id}`}
+                          <Link
+                            to={`/dubbing/${job.id}`}
+                            className="text-indigo-600 dark:text-indigo-400 hover:underline"
+                          >
+                            {job.video_filename || `Video #${job.video_id}`}
+                          </Link>
                         </td>
                         <td className="px-6 py-4 uppercase text-xs font-semibold text-slate-600 dark:text-slate-300">
                           {job.source_language || "auto"} → {job.target_language}

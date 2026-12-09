@@ -101,7 +101,14 @@ export function HistoryPage() {
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
                 {jobs.map((job) => (
                   <tr key={job.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                    <td className="px-6 py-4 font-mono text-xs">#{job.id}</td>
+                    <td className="px-6 py-4 font-mono text-xs">
+                      <Link
+                        to={`/dubbing/${job.id}`}
+                        className="text-indigo-600 dark:text-indigo-400 hover:underline font-semibold"
+                      >
+                        #{job.id}
+                      </Link>
+                    </td>
                     <td className="px-6 py-4 font-medium">
                       {job.video_filename || `Video #${job.video_id}`}
                     </td>
