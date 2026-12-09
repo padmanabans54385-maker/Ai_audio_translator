@@ -8,6 +8,12 @@ from typing import Optional
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from ai_engine.diarization.pyannote_diarizer import (
+    DiarizationError,
+    PyannoteDiarizer,
+    assign_speaker_for_span,
+)
+from ai_engine.diarization.sample_extractor import extract_speaker_reference_audio
 from ai_engine.extraction.audio_extractor import (
     AudioExtractionError,
     cleanup_temp_dir,
@@ -221,6 +227,151 @@ def run_transcribe_audio_for_job(
         "language_probability": output.language_probability,
         "segment_count": len(output.segments),
     }
+
+
+def run_diarize_speakers_for_job(
+    job_id: int,
+    db: Session,
+    diarizer: Optional[PyannoteDiarizer] = None,
+) -> dict[str, object]:
+    """Run pyannote.audio speaker diarization, assign segments, and extract speaker samples."""
+    settings = get_settings()
+    job = db.get(DubbingJob, job_id)
+    if job is None:
+        return {"status": "not_found", "job_id": job_id}
+
+    if job.status == "cancelled":
+        return {"status": "cancelled", "job_id": job_id}
+
+    extracted_dir = settings.storage_path / "extracted_audio" / f"job_{job.id}"
+    asr_audio_path = extracted_dir / "asr_16k_mono.wav"
+    orig_audio_path = extracted_dir / "original_audio.wav"
+    if not asr_audio_path.exists():
+        job.status = "failed"
+        job.current_step = "diarization_failed"
+        job.error_message = "Extracted 16 kHz ASR audio file was not found."
+        db.add(job)
+        db.commit()
+        return {"status": "failed", "job_id": job_id, "error": job.error_message}
+
+    job.status = "processing"
+    job.current_step = "diarizing_speakers"
+    job.progress = 50
+    job.error_message = None
+    db.add(job)
+    db.commit()
+
+    active_diarizer = diarizer or PyannoteDiarizer(
+        model_id=settings.pyannote_model,
+        hf_token=settings.hf_token,
+        device=settings.ai_device,
+    )
+
+    try:
+        diarization = active_diarizer.diarize(asr_audio_path)
+    except DiarizationError as exc:
+        logger.error("Diarization failed for job id=%s: %s", job_id, exc)
+        job.status = "failed"
+        job.current_step = "diarization_failed"
+        job.error_message = str(exc)[:500]
+        db.add(job)
+        db.commit()
+        return {"status": "failed", "job_id": job_id, "error": job.error_message}
+    except Exception as exc:
+        logger.exception("Unexpected error during diarization for job id=%s", job_id)
+        job.status = "failed"
+        job.current_step = "diarization_failed"
+        job.error_message = f"Unexpected diarization error: {type(exc).__name__}"
+        db.add(job)
+        db.commit()
+        return {"status": "failed", "job_id": job_id, "error": job.error_message}
+    finally:
+        active_diarizer.unload()
+
+    db.refresh(job)
+    if job.status == "cancelled":
+        return {"status": "cancelled", "job_id": job_id}
+
+    if not diarization.speaker_labels:
+        job.status = "failed"
+        job.current_step = "diarization_failed"
+        job.error_message = "No speakers could be identified in the audio."
+        db.add(job)
+        db.commit()
+        return {"status": "failed", "job_id": job_id, "error": job.error_message}
+
+    existing_speakers = list(
+        db.scalars(select(Speaker).where(Speaker.job_id == job.id).order_by(Speaker.id.asc())).all()
+    )
+    existing_by_label = {sp.speaker_label: sp for sp in existing_speakers}
+
+    label_to_speaker: dict[str, Speaker] = {}
+    for label in diarization.speaker_labels:
+        sp = existing_by_label.get(label)
+        if sp is None:
+            sp = Speaker(job_id=job.id, speaker_label=label, consent_status="pending")
+            db.add(sp)
+            db.flush()
+        label_to_speaker[label] = sp
+
+    segments = list(
+        db.scalars(
+            select(SpeechSegment)
+            .where(SpeechSegment.job_id == job.id)
+            .order_by(SpeechSegment.segment_index.asc())
+        ).all()
+    )
+    fallback_label = diarization.speaker_labels[0]
+    for seg in segments:
+        matched_label = assign_speaker_for_span(
+            seg.start_time,
+            seg.end_time,
+            diarization.turns,
+            fallback_label=fallback_label,
+        )
+        seg.speaker_id = label_to_speaker[matched_label].id
+        db.add(seg)
+
+    # Remove stale placeholder speakers with no segments left and not in detected labels
+    for sp in existing_speakers:
+        if sp.speaker_label not in label_to_speaker:
+            db.delete(sp)
+
+    db.flush()
+
+    sample_source_wav = orig_audio_path if orig_audio_path.exists() else asr_audio_path
+    samples_dir = settings.storage_path / "speaker_samples" / f"job_{job.id}"
+    for label, speaker in label_to_speaker.items():
+        intervals = [
+            (turn.start_time, turn.end_time)
+            for turn in diarization.turns
+            if turn.speaker_label == label
+        ]
+        sample_path = samples_dir / f"speaker_{speaker.id}.wav"
+        extracted = extract_speaker_reference_audio(sample_source_wav, intervals, sample_path)
+        if extracted is not None:
+            speaker.reference_audio = str(extracted)
+            db.add(speaker)
+
+    job.status = "diarized"
+    job.current_step = "diarization_complete"
+    job.progress = 55
+    job.error_message = None
+    db.add(job)
+    db.commit()
+
+    return {
+        "status": "diarized",
+        "job_id": job_id,
+        "speaker_count": len(label_to_speaker),
+        "overlap_count": len(diarization.overlaps),
+    }
+
+
+@celery_app.task(name="workers.tasks.diarize_speakers_task")
+def diarize_speakers_task(job_id: int) -> dict[str, object]:
+    """Celery task entrypoint for Phase 5 pyannote.audio speaker diarization."""
+    return _run_with_session(run_diarize_speakers_for_job, job_id)
 
 
 @celery_app.task(name="workers.tasks.ping")

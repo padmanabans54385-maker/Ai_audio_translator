@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { Check, FileText, Loader2, Save } from "lucide-react";
 import { extractApiError, updateSpeechSegment } from "../services/api";
-import type { SpeechSegment } from "../types/api";
+import type { SpeakerProfile, SpeechSegment } from "../types/api";
 
 interface TranscriptEditorProps {
   segments: SpeechSegment[];
+  speakers?: SpeakerProfile[];
   sourceLanguage: string | null;
   onSegmentUpdated: (updated: SpeechSegment) => void;
 }
@@ -17,6 +18,7 @@ function formatTimestamp(seconds: number): string {
 
 export function TranscriptEditor({
   segments,
+  speakers = [],
   sourceLanguage,
   onSegmentUpdated,
 }: TranscriptEditorProps) {
@@ -24,6 +26,20 @@ export function TranscriptEditor({
   const [savingId, setSavingId] = useState<number | null>(null);
   const [savedId, setSavedId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const handleSpeakerChange = async (seg: SpeechSegment, newSpeakerId: number) => {
+    if (newSpeakerId === seg.speaker_id) return;
+    setError(null);
+    setSavingId(seg.id);
+    try {
+      const updated = await updateSpeechSegment(seg.id, { speaker_id: newSpeakerId });
+      onSegmentUpdated(updated);
+    } catch (err) {
+      setError(extractApiError(err, "Could not reassign speaker."));
+    } finally {
+      setSavingId(null);
+    }
+  };
 
   const handleSave = async (seg: SpeechSegment) => {
     const draft = (drafts[seg.id] ?? seg.original_text).trim();
@@ -96,9 +112,24 @@ export function TranscriptEditor({
                   <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-400">
                     {formatTimestamp(seg.start_time)} – {formatTimestamp(seg.end_time)}
                   </span>
-                  <span className="px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800 font-medium">
-                    {seg.speaker_label}
-                  </span>
+                  {speakers.length > 1 ? (
+                    <select
+                      aria-label={`Assign speaker for segment ${seg.segment_index + 1}`}
+                      value={seg.speaker_id}
+                      onChange={(e) => handleSpeakerChange(seg, Number(e.target.value))}
+                      className="px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800 font-medium text-xs"
+                    >
+                      {speakers.map((sp) => (
+                        <option key={sp.id} value={sp.id}>
+                          {sp.speaker_name || sp.speaker_label}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <span className="px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-800 font-medium">
+                      {seg.speaker_label}
+                    </span>
+                  )}
                   {seg.confidence !== null && (
                     <span className="text-slate-500 dark:text-slate-400">
                       Conf: {Math.round(seg.confidence * 100)}%

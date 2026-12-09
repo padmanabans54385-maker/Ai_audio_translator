@@ -13,7 +13,7 @@ import soundfile as sf
 from ai_engine.extraction.audio_extractor import analyze_wav_levels
 from backend.app.config import get_settings
 from backend.app.database import get_db
-from backend.app.models.dubbing import DubbingJob, SpeechSegment
+from backend.app.models.dubbing import DubbingJob, Speaker, SpeechSegment
 from backend.app.models.user import User
 from backend.app.models.video import Video
 from backend.app.schemas.dubbing import (
@@ -94,7 +94,8 @@ def get_dashboard_summary(
     processing_count = sum(
         1
         for j in jobs
-        if j.status in {"queued", "processing", "pending", "audio_ready", "transcribed"}
+        if j.status
+        in {"queued", "processing", "pending", "audio_ready", "transcribed", "diarized"}
     )
     available_bytes = max(
         0, current_user.storage_quota_bytes - current_user.storage_used_bytes
@@ -332,11 +333,16 @@ def transcribe_dubbing_job(
 
 
 def _serialize_segment(segment: SpeechSegment) -> SpeechSegmentResponse:
+    speaker_label = (
+        segment.speaker.speaker_name or segment.speaker.speaker_label
+        if segment.speaker
+        else "Speaker 1"
+    )
     return SpeechSegmentResponse(
         id=segment.id,
         job_id=segment.job_id,
         speaker_id=segment.speaker_id,
-        speaker_label=segment.speaker.speaker_label if segment.speaker else "Speaker 1",
+        speaker_label=speaker_label,
         segment_index=segment.segment_index,
         start_time=segment.start_time,
         end_time=segment.end_time,
@@ -406,6 +412,16 @@ def update_speech_segment(
                 detail="Transcript text cannot be empty.",
             )
         segment.original_text = cleaned_text
+
+    if payload.speaker_id is not None:
+        target_speaker = db.get(Speaker, payload.speaker_id)
+        if target_speaker is None or target_speaker.job_id != segment.job_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Selected speaker does not belong to this dubbing job.",
+            )
+        segment.speaker_id = target_speaker.id
+        segment.speaker = target_speaker
 
     segment.start_time = round(new_start, 3)
     segment.end_time = round(new_end, 3)

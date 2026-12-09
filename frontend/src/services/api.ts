@@ -6,6 +6,8 @@ import type {
   ExtractedAudioInfo,
   LanguageEntry,
   LanguagePairValidation,
+  SpeakerProfile,
+  SpeakersListData,
   SpeechSegment,
   SupportedPairsResponse,
   TranscriptData,
@@ -228,11 +230,108 @@ export async function fetchTranscript(jobId: number): Promise<TranscriptData> {
 
 export async function updateSpeechSegment(
   segmentId: number,
-  payload: { original_text?: string; start_time?: number; end_time?: number }
+  payload: {
+    original_text?: string;
+    start_time?: number;
+    end_time?: number;
+    speaker_id?: number;
+  }
 ): Promise<SpeechSegment> {
   const response = await apiClient.patch<SpeechSegment>(
     `/api/segments/${segmentId}`,
     payload
+  );
+  return response.data;
+}
+
+export async function startDiarization(jobId: number): Promise<DubbingJob> {
+  const response = await apiClient.post<DubbingJob>(`/api/dubbing/${jobId}/diarize`);
+  return response.data;
+}
+
+export async function fetchSpeakers(jobId: number): Promise<SpeakersListData> {
+  const response = await apiClient.get<SpeakersListData>(`/api/dubbing/${jobId}/speakers`);
+  return response.data;
+}
+
+export async function updateSpeakerProfile(
+  speakerId: number,
+  payload: {
+    speaker_name?: string;
+    consent_status?: "pending" | "authorized" | "revoked";
+    consent_declaration?: string;
+  }
+): Promise<SpeakerProfile> {
+  const response = await apiClient.patch<SpeakerProfile>(
+    `/api/speakers/${speakerId}`,
+    payload
+  );
+  return response.data;
+}
+
+export async function uploadSpeakerReferenceAudio(
+  speakerId: number,
+  file: File,
+  consentConfirmed: boolean,
+  consentDeclaration: string
+): Promise<SpeakerProfile> {
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("consent_confirmed", String(consentConfirmed));
+  formData.append("consent_declaration", consentDeclaration);
+
+  const response = await apiClient.post<SpeakerProfile>(
+    `/api/speakers/${speakerId}/reference-audio`,
+    formData,
+    { headers: { "Content-Type": "multipart/form-data" } }
+  );
+  return response.data;
+}
+
+export async function deleteSpeakerReferenceAudio(
+  speakerId: number
+): Promise<SpeakerProfile> {
+  const response = await apiClient.delete<SpeakerProfile>(
+    `/api/speakers/${speakerId}/reference-audio`
+  );
+  return response.data;
+}
+
+export async function fetchSpeakerSampleBlobUrl(speakerId: number): Promise<string> {
+  const response = await apiClient.get<Blob>(`/api/speakers/${speakerId}/sample`, {
+    responseType: "blob",
+  });
+  return URL.createObjectURL(response.data);
+}
+
+export async function mergeSpeakers(
+  jobId: number,
+  sourceSpeakerId: number,
+  targetSpeakerId: number
+): Promise<SpeakersListData> {
+  const response = await apiClient.post<SpeakersListData>(
+    `/api/dubbing/${jobId}/speakers/merge`,
+    {
+      source_speaker_id: sourceSpeakerId,
+      target_speaker_id: targetSpeakerId,
+    }
+  );
+  return response.data;
+}
+
+export async function splitSpeaker(
+  jobId: number,
+  sourceSpeakerId: number,
+  segmentIds: number[],
+  newSpeakerName?: string
+): Promise<SpeakersListData> {
+  const response = await apiClient.post<SpeakersListData>(
+    `/api/dubbing/${jobId}/speakers/split`,
+    {
+      source_speaker_id: sourceSpeakerId,
+      segment_ids: segmentIds,
+      new_speaker_name: newSpeakerName || undefined,
+    }
   );
   return response.data;
 }

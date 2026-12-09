@@ -132,6 +132,24 @@ describe("DubStudio AI Phase 2 Frontend", () => {
       confidence: 0.94,
       is_edited: true,
     });
+    vi.spyOn(api, "fetchSpeakers").mockResolvedValue({
+      job_id: 42,
+      total: 1,
+      speakers: [
+        {
+          id: 1,
+          job_id: 42,
+          speaker_label: "Speaker 1",
+          speaker_name: "Host",
+          has_reference_audio: true,
+          segment_count: 1,
+          consent_status: "pending",
+          consent_declaration: null,
+          consent_timestamp: null,
+          created_at: "2026-12-09T12:00:00Z",
+        },
+      ],
+    });
 
     render(
       <ThemeProvider>
@@ -154,6 +172,7 @@ describe("DubStudio AI Phase 2 Frontend", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     expect(await screen.findByText("Edited")).toBeInTheDocument();
+    expect(screen.getByText("Speaker 1 (Host)")).toBeInTheDocument();
     expect(updateSpy).toHaveBeenCalledWith(99, { original_text: "Hello DubStudio AI edited" });
   });
 });

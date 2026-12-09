@@ -9,9 +9,11 @@ import {
   Loader2,
   Mic,
   RotateCcw,
+  Users,
   Volume2,
   XCircle,
 } from "lucide-react";
+import { SpeakerEditor } from "../components/SpeakerEditor";
 import { TranscriptEditor } from "../components/TranscriptEditor";
 import {
   cancelDubbingJob,
@@ -19,11 +21,19 @@ import {
   fetchDubbingStatus,
   fetchExtractedAudioBlobUrl,
   fetchExtractedAudioInfo,
+  fetchSpeakers,
   fetchTranscript,
   retryDubbingJob,
+  startDiarization,
   startTranscription,
 } from "../services/api";
-import type { DubbingJob, ExtractedAudioInfo, SpeechSegment, TranscriptData } from "../types/api";
+import type {
+  DubbingJob,
+  ExtractedAudioInfo,
+  SpeakerProfile,
+  SpeechSegment,
+  TranscriptData,
+} from "../types/api";
 import { formatDuration, formatShortDate } from "../utils/format";
 
 export function ProcessingPage() {
@@ -33,7 +43,9 @@ export function ProcessingPage() {
   const [job, setJob] = useState<DubbingJob | null>(null);
   const [audioInfo, setAudioInfo] = useState<ExtractedAudioInfo | null>(null);
   const [transcript, setTranscript] = useState<TranscriptData | null>(null);
+  const [speakers, setSpeakers] = useState<SpeakerProfile[]>([]);
   const [transcribing, setTranscribing] = useState(false);
+  const [diarizing, setDiarizing] = useState(false);
   const [origAudioUrl, setOrigAudioUrl] = useState<string | null>(null);
   const [asrAudioUrl, setAsrAudioUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -51,12 +63,14 @@ export function ProcessingPage() {
       setJob(currentJob);
       setError(null);
 
-      const [info, transcriptRes] = await Promise.all([
+      const [info, transcriptRes, speakersRes] = await Promise.all([
         fetchExtractedAudioInfo(numericJobId),
         fetchTranscript(numericJobId),
+        fetchSpeakers(numericJobId),
       ]);
       setAudioInfo(info);
       setTranscript(transcriptRes);
+      setSpeakers(speakersRes.speakers);
     } catch (err) {
       setError(extractApiError(err, "Failed to load job status."));
     } finally {
@@ -126,6 +140,19 @@ export function ProcessingPage() {
       setError(extractApiError(err, "Could not start speech recognition."));
     } finally {
       setTranscribing(false);
+    }
+  };
+
+  const handleRunDiarization = async () => {
+    setError(null);
+    setDiarizing(true);
+    try {
+      await startDiarization(numericJobId);
+      await loadStatus();
+    } catch (err) {
+      setError(extractApiError(err, "Could not start speaker diarization."));
+    } finally {
+      setDiarizing(false);
     }
   };
 
@@ -363,8 +390,43 @@ export function ProcessingPage() {
 
             <TranscriptEditor
               segments={transcript?.segments || []}
+              speakers={speakers}
               sourceLanguage={transcript?.source_language ?? job.source_language}
               onSegmentUpdated={handleSegmentUpdated}
+            />
+          </section>
+
+          <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <h2 className="text-base font-semibold flex items-center gap-2">
+                <Users className="w-4 h-4 text-indigo-500" />
+                <span>Phase 5: Speaker Diarization & Voice Authorization</span>
+              </h2>
+
+              {audioInfo?.available && job.status !== "cancelled" && (
+                <button
+                  type="button"
+                  onClick={handleRunDiarization}
+                  disabled={diarizing || job.status === "processing"}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition"
+                >
+                  {diarizing ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Users className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {speakers.length > 1 ? "Re-run Diarization" : "Detect Speakers"}
+                  </span>
+                </button>
+              )}
+            </div>
+
+            <SpeakerEditor
+              jobId={numericJobId}
+              speakers={speakers}
+              segments={transcript?.segments || []}
+              onRefreshAll={loadStatus}
             />
           </section>
         </>

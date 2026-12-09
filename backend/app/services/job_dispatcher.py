@@ -10,7 +10,11 @@ from sqlalchemy.orm import Session
 from backend.app.config import get_settings
 from backend.app.models.dubbing import DubbingJob
 from workers.celery_app import celery_app
-from workers.tasks import extract_audio_task, transcribe_audio_task
+from workers.tasks import (
+    diarize_speakers_task,
+    extract_audio_task,
+    transcribe_audio_task,
+)
 
 logger = logging.getLogger("dubstudio.dispatcher")
 
@@ -65,6 +69,11 @@ def dispatch_audio_extraction(job: DubbingJob, db: Session) -> bool:
 def dispatch_transcription(job: DubbingJob, db: Session) -> bool:
     """Queue Phase 4 Faster-Whisper transcription on Celery/RabbitMQ."""
     return _dispatch_job_task(job, transcribe_audio_task, "queued_for_transcription", db)
+
+
+def dispatch_diarization(job: DubbingJob, db: Session) -> bool:
+    """Queue Phase 5 pyannote.audio speaker diarization on Celery/RabbitMQ."""
+    return _dispatch_job_task(job, diarize_speakers_task, "queued_for_diarization", db)
 
 
 def revoke_celery_task(task_id: Optional[str]) -> None:

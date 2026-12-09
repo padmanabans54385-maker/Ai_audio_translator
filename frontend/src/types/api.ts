@@ -107,3 +107,22 @@ export interface TranscriptData {
   segments: SpeechSegment[];
   total_segments: number;
 }
+
+export interface SpeakerProfile {
+  id: number;
+  job_id: number;
+  speaker_label: string;
+  speaker_name: string | null;
+  has_reference_audio: boolean;
+  segment_count: number;
+  consent_status: "pending" | "authorized" | "revoked" | string;
+  consent_declaration: string | null;
+  consent_timestamp: string | null;
+  created_at: string;
+}
+
+export interface SpeakersListData {
+  job_id: number;
+  speakers: SpeakerProfile[];
+  total: number;
+}

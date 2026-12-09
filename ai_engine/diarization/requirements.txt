@@ -1,0 +1,6 @@
+# Isolated environment dependencies for pyannote.audio speaker diarization worker
+# Requires Hugging Face access token (HF_TOKEN) and acceptance of gated model terms:
+# https://huggingface.co/pyannote/speaker-diarization-community-1 (CC-BY-4.0)
+pyannote.audio>=4.2.0
+torch>=2.8.0
+torchaudio>=2.8.0

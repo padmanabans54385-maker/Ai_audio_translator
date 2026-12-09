@@ -85,11 +85,12 @@ class SpeechSegmentResponse(BaseModel):
 
 
 class SpeechSegmentUpdateRequest(BaseModel):
-    """Editable transcript fields for a single speech segment."""
+    """Editable transcript and speaker assignment fields for a single speech segment."""
 
     original_text: Optional[str] = Field(None, min_length=1, max_length=5000)
     start_time: Optional[float] = Field(None, ge=0.0)
     end_time: Optional[float] = Field(None, gt=0.0)
+    speaker_id: Optional[int] = None
 
     @model_validator(mode="after")
     def validate_time_bounds(self) -> "SpeechSegmentUpdateRequest":

@@ -12,6 +12,7 @@ from backend.app.routes.auth import router as auth_router
 from backend.app.routes.dubbing import router as dubbing_router
 from backend.app.routes.health import router as health_router
 from backend.app.routes.languages import router as languages_router
+from backend.app.routes.speakers import router as speakers_router
 from backend.app.routes.videos import router as videos_router
 
 settings = get_settings()
@@ -72,6 +73,7 @@ app.include_router(auth_router)
 app.include_router(languages_router)
 app.include_router(videos_router)
 app.include_router(dubbing_router)
+app.include_router(speakers_router)
 
 
 @app.get("/", tags=["root"])
